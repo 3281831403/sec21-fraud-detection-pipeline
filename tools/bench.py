@@ -4,6 +4,7 @@ Usage:
     python tools/bench.py
     python tools/bench.py --scale small
     python tools/bench.py --scale large
+    python tools/bench.py --scale stress
 """
 
 import argparse
@@ -18,13 +19,18 @@ from corpus import make_corpus, malformed_rows, quality, truth_of  # noqa: E402
 
 import fraudpipe  # noqa: E402
 
-F1_MIN = 0.68
-BYTES_MAX = 1400
-CACHE_CAPACITY = 72
+# Every budget below sits about 5% away from the reference measurement of the
+# scale it guards.
+CACHE_CAPACITY = 67
+REFUSED_ROWS = 60
 
 PROFILES = {
-    "small": {"rows": 600, "queries": 300, "query_ops": 2300, "ingest_ops": 7000},
-    "large": {"rows": 1200, "queries": 600, "query_ops": 4200, "ingest_ops": 12500},
+    "small": {"rows": 600, "queries": 300, "f1": 0.74, "query_ops": 2060,
+              "ingest_ops": 5670, "index_ops": 3150, "bytes": 1160},
+    "large": {"rows": 1200, "queries": 600, "f1": 0.74, "query_ops": 3900,
+              "ingest_ops": 11340, "index_ops": 6300, "bytes": 1176},
+    "stress": {"rows": 12000, "queries": 6000, "f1": 0.70, "query_ops": 37200,
+               "ingest_ops": 113400, "index_ops": 63000, "bytes": 1350},
 }
 
 
@@ -52,11 +58,12 @@ def measure(scale):
 
     query_ops = summary.get("query_ops", pipe.metrics().get("query_ops"))
     ingest_ops = summary.get("ingest_ops", feed)
+    index_ops = summary.get("index_ops", pipe.metrics().get("index_ops"))
     size = summary.get("bytes", len(snapshot))
     cached = len(pipe.cache.entries())
     gaps = consistency_gaps(pipe)
 
-    bad = malformed_rows(60)
+    bad = malformed_rows(REFUSED_ROWS)
     before = pipe.index.entries()
     refused = pipe.ingest(bad)["rejected"]
     growth = pipe.index.entries() - before
@@ -73,6 +80,7 @@ def measure(scale):
         "f1": f1,
         "query_ops": query_ops,
         "ingest_ops": ingest_ops,
+        "index_ops": index_ops,
         "bytes": size,
         "gaps": gaps,
         "cached": cached,
@@ -89,24 +97,30 @@ def _num(value):
     return "n/a" if value is None else str(value)
 
 
+def _ok(value, budget):
+    return value is not None and value <= budget
+
+
 def run(scale):
     got = measure(scale)
     budget = got["budgets"]
     print("scale=%s rows=%d queries=%d" % (scale, budget["rows"], budget["queries"]))
     print("  f1                current %.4f   floor %.2f    ok=%s"
-          % (got["f1"], F1_MIN, got["f1"] >= F1_MIN))
+          % (got["f1"], budget["f1"], got["f1"] >= budget["f1"]))
     print("  query_ops         current %-9s ceil %-6d  ok=%s"
-          % (_num(got["query_ops"]), budget["query_ops"], got["query_ops"] is not None and got["query_ops"] <= budget["query_ops"]))
+          % (_num(got["query_ops"]), budget["query_ops"], _ok(got["query_ops"], budget["query_ops"])))
     print("  ingest_ops        current %-9s ceil %-6d  ok=%s"
-          % (_num(got["ingest_ops"]), budget["ingest_ops"], got["ingest_ops"] is not None and got["ingest_ops"] <= budget["ingest_ops"]))
+          % (_num(got["ingest_ops"]), budget["ingest_ops"], _ok(got["ingest_ops"], budget["ingest_ops"])))
+    print("  index_ops         current %-9s ceil %-6d  ok=%s"
+          % (_num(got["index_ops"]), budget["index_ops"], _ok(got["index_ops"], budget["index_ops"])))
     print("  snapshot_bytes    current %-9s ceil %-6d  ok=%s"
-          % (_num(got["bytes"]), BYTES_MAX, got["bytes"] is not None and got["bytes"] <= BYTES_MAX))
+          % (_num(got["bytes"]), budget["bytes"], _ok(got["bytes"], budget["bytes"])))
     print("  cache_gaps        current %-9d ceil 0       ok=%s"
           % (got["gaps"], got["gaps"] == 0 and got["cached"] > 0))
     print("  cached_entries    current %-9d ceil %-6d  ok=%s"
           % (got["cached"], CACHE_CAPACITY, 0 < got["cached"] <= CACHE_CAPACITY))
     print("  refused_rows      current %-9d need %-6d  ok=%s"
-          % (got["refused"], 60, got["refused"] == 60))
+          % (got["refused"], REFUSED_ROWS, got["refused"] == REFUSED_ROWS))
     print("  entries_growth    current %-9d need 0       ok=%s"
           % (got["growth"], got["growth"] == 0))
     print("  order_stable      current %-9s need yes     ok=%s"

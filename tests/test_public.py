@@ -14,9 +14,9 @@ from corpus import make_corpus, malformed_rows, quality, truth_of  # noqa: E402
 
 import fraudpipe  # noqa: E402
 
-F1_MIN = 0.68
-BYTES_MAX = 1400
-CACHE_CAPACITY = 72
+F1_MIN = 0.74
+BYTES_MAX = 1160
+CACHE_CAPACITY = 67
 
 
 def test_end_to_end_shape():
